@@ -6,3 +6,35 @@ timingMeasurement.c   → C program that encrypts data many times and measures t
 
 Encryption.py         → Python script that analyzes timing data and makes plots.
 
+------------------------------------
+⚙️  How to Build
+------------------------------------
+Use the provided Makefile to compile both implementations.
+
+To build everything:
+    make all
+
+To build only one version:
+    make tiny       # builds Tiny-AES-C version
+    make bear       # builds BearSSL version
+
+To clean up all build and data files:
+    make clean
+
+------------------------------------
+▶️  How to Run Timing Experiments
+------------------------------------
+After building, you can run each test separately:
+
+    make run-tiny   # runs Tiny-AES-C, outputs tiny_data.csv
+    make run-bear   # runs BearSSL, outputs bear_data.csv
+
+Each run produces a CSV file with timing data in the format:
+    run_id,cycles
+
+------------------------------------
+📊  Python Analysis
+------------------------------------
+After collecting both CSV files, run the Python script:
+
+    python3 Encryption.py

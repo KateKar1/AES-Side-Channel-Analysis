@@ -1,0 +1,48 @@
+CC = gcc
+CFLAGS = -O2 -lm
+
+# Source files
+HARNESS = timingMeasurement.c
+TINY = tiny-AES-c/aes.c
+BEAR = BearSSL/src/symcipher/aes_ct64.c \
+       BearSSL/src/symcipher/aes_ct64_enc.c \
+       BearSSL/src/symcipher/aes_ct64_dec.c \
+       BearSSL/src/symcipher/aes_ct64_ctr.c \
+	   BearSSL/src/codec/dec32le.c \
+       BearSSL/src/codec/enc32le.c
+
+# Executables
+TINY_EXE = timing_tiny
+BEAR_EXE = timing_bear
+
+# Output data
+TINY_OUT = tiny_data.csv
+BEAR_OUT = bear_data.csv
+
+# Default target
+all: tiny bear
+
+# Compile Tiny-AES-C version
+tiny:
+	$(CC) $(CFLAGS) -DUSE_BEARSSL=0 -o $(TINY_EXE) $(HARNESS) $(TINY)
+	@echo "Built Tiny-AES-C version."
+
+# Compile BearSSL version (64-bit AES)
+bear:
+	$(CC) $(CFLAGS) -DUSE_BEARSSL=1 -I BearSSL/inc -I BearSSL/src -o $(BEAR_EXE) $(HARNESS) $(BEAR)
+	@echo "Built BearSSL version."
+
+# Run Tiny-AES-C test
+run-tiny:
+	./$(TINY_EXE) > $(TINY_OUT)
+	@echo "Tiny-AES-C results saved to $(TINY_OUT)"
+
+# Run BearSSL test
+run-bear:
+	./$(BEAR_EXE) > $(BEAR_OUT)
+	@echo "BearSSL results saved to $(BEAR_OUT)"
+
+# Clean everything
+clean:
+	rm -f $(TINY_EXE) $(BEAR_EXE) $(TINY_OUT) $(BEAR_OUT)
+	@echo "Cleaned all files."

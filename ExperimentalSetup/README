@@ -1,0 +1,8 @@
+BearSSL-AES/          → Safe (constant-time) AES implementation from BearSSL.
+
+tiny-AES-c/           → Leaky AES implementation using lookup tables.
+
+timingMeasurement.c   → C program that encrypts data many times and measures timing.
+
+Encryption.py         → Python script that analyzes timing data and makes plots.
+

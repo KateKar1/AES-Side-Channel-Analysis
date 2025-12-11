@@ -1,40 +1,51 @@
-BearSSL-AES/          → Safe (constant-time) AES implementation from BearSSL.
+AES Timing Analysis
+-------------------
+This project compares two AES implementations:
+- Tiny-AES-C → normal table-based AES (not constant-time)
+- BearSSL → constant-time AES
 
-tiny-AES-c/           → Leaky AES implementation using lookup tables.
+Files:
+- timingMeasurement.c → runs both AES versions and measures timing
+- Encryption.py → analyzes the timing data and makes plots
 
-timingMeasurement.c   → C program that encrypts data many times and measures timing.
+-------------------
+Build
+-------------------
+Use the Makefile.
 
-Encryption.py         → Python script that analyzes timing data and makes plots.
+    make all        # build everything
+    make clean      # remove builds and csvs
 
-------------------------------------
-How to Build
-------------------------------------
-Use the provided Makefile to compile both implementations.
+-------------------
+Run
+-------------------
+Run the timing test (both libraries and all 3 modes):
 
-To build everything:
-    make all
+    ./timing_tiny 10000
 
-To build only one version:
-    make tiny       # builds Tiny-AES-C version
-    make bear       # builds BearSSL version
+Modes:
+0 = random plaintexts  
+1 = fixed first byte  
+2 = all zeros  
 
-To clean up all build and data files:
-    make clean
+This creates CSVs like:
+    timing_TinyAES_mode0.csv  
+    timing_BearSSL_mode0.csv  
+    ... (and so on)
 
-------------------------------------
-How to Run Timing Experiments
-------------------------------------
-After building, you can run each test separately:
-
-    make run-tiny   # runs Tiny-AES-C, outputs tiny_data.csv
-    make run-bear   # runs BearSSL, outputs bear_data.csv
-
-Each run produces a CSV file with timing data in the format:
-    run_id,cycles
-
-------------------------------------
-Python Analysis
-------------------------------------
-After collecting both CSV files, run the Python script:
+-------------------
+Analyze
+-------------------
+After data is collected:
 
     python3 Encryption.py
+
+This loads all CSVs and makes plots (kde, box, hist, etc.)  
+Images are saved as .png files in the same folder.
+
+-------------------
+Notes
+-------------------
+- Uses rdtsc for timing
+- Same random seed for repeatable results
+- Larger N gives smoother averages

@@ -7,7 +7,7 @@ timingMeasurement.c   → C program that encrypts data many times and measures t
 Encryption.py         → Python script that analyzes timing data and makes plots.
 
 ------------------------------------
-⚙️  How to Build
+How to Build
 ------------------------------------
 Use the provided Makefile to compile both implementations.
 
@@ -22,7 +22,7 @@ To clean up all build and data files:
     make clean
 
 ------------------------------------
-▶️  How to Run Timing Experiments
+How to Run Timing Experiments
 ------------------------------------
 After building, you can run each test separately:
 
@@ -33,7 +33,7 @@ Each run produces a CSV file with timing data in the format:
     run_id,cycles
 
 ------------------------------------
-📊  Python Analysis
+Python Analysis
 ------------------------------------
 After collecting both CSV files, run the Python script:
 

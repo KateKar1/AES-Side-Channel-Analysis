@@ -1,0 +1,7 @@
+lib,mode,F_hw_first,df_between_hw_first,df_within_hw_first,num_hw_groups,F_first_byte,df_between_first_byte,df_within_first_byte,num_first_byte_groups
+BearSSL,0,1.3117218099675712,8.0,9991.0,9,1.0138150330907392,255.0,9744.0,256
+BearSSL,1,,,,1,,,,1
+BearSSL,2,,,,1,,,,1
+TinyAES,0,1.4041246317989549,8.0,9991.0,9,1.112721826665941,255.0,9744.0,256
+TinyAES,1,,,,1,,,,1
+TinyAES,2,,,,1,,,,1

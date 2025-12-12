@@ -49,7 +49,7 @@ static int hw_plaintext(const uint8_t pt[16]) {
 
 int main(int argc, char *argv[]) {
     int N = 10000;      // how many samples to run
-    const int K = 100;  // encryptions per run (for averaging)
+    const int K = 1;  // encryptions per run (for averaging)
     const int BYTES = 16;
 
     // allow user to change N from terminal

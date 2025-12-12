@@ -289,7 +289,7 @@ def main():
     print("\nsaved summary statistics to summary_stats.csv\n")
 
     # ------------------------------------------------------------------
-    # NEW: Welch's t-tests (W1–W4)
+    # Welch's t-tests (W1–W3) per (lib, mode)
     # ------------------------------------------------------------------
     welch_rows = []
 
@@ -333,7 +333,6 @@ def main():
     print("saved Welch per-(lib,mode) tests to welch_tests_per_lib_mode.csv")
 
     # W4: cross-mode comparison for each library
-    # e.g. TinyAES mode0 vs TinyAES mode1, etc.
     welch_modes_rows = []
     for lib in df["lib"].unique():
         for m0, m1 in [(0, 1), (0, 2), (1, 2)]:
@@ -355,7 +354,7 @@ def main():
     print("saved Welch cross-mode tests to welch_tests_modes.csv")
 
     # ------------------------------------------------------------------
-    # NEW: ANOVA tests (A1–A3)
+    # ANOVA tests (A1–A3)
     # ------------------------------------------------------------------
 
     # A1 & A2: per (lib, mode)
@@ -419,7 +418,7 @@ def main():
     print("saved ANOVA over modes to anova_modes_per_lib.csv")
 
     # ------------------------------------------------------------------
-    # Existing plotting code (unchanged)
+    # Existing plotting code (unchanged) + extra plots
     # ------------------------------------------------------------------
     # create separate plots for each mode (0, 1, 2)
     for mode in sorted(df["mode"].unique()):
@@ -514,6 +513,67 @@ def main():
         plt.grid(True, linestyle="--", alpha=0.5)
         plt.tight_layout()
         plt.savefig(f"hist_mode{mode}.png", dpi=200)
+        plt.close()
+
+        # 7. EXTRA: Welch HW comparison plot (low vs high HW)
+        plt.figure(figsize=(8, 5))
+        for lib in sub["lib"].unique():
+            g_lib = sub[sub["lib"] == lib]
+            low = g_lib[g_lib["hw_first"] <= 4]["cycles_f"]
+            high = g_lib[g_lib["hw_first"] >= 5]["cycles_f"]
+
+            if len(low) > 1:
+                sns.kdeplot(low, fill=True, alpha=0.3, label=f"{lib} low HW (<=4)")
+            if len(high) > 1:
+                sns.kdeplot(high, fill=True, alpha=0.3, label=f"{lib} high HW (>=5)")
+
+        plt.title(f"Welch groups – low vs high HW (mode {mode})")
+        plt.xlabel("cpu cycles")
+        plt.ylabel("density")
+        plt.legend()
+        plt.grid(True, linestyle="--", alpha=0.5)
+        plt.tight_layout()
+        plt.savefig(f"welch_hw_groups_mode{mode}.png", dpi=200)
+        plt.close()
+
+        # 8. EXTRA: Scatter cycles vs first byte
+        plt.figure(figsize=(10, 5))
+        sns.scatterplot(
+            data=sub,
+            x="first_byte",
+            y="cycles_f",
+            hue="lib",
+            alpha=0.3,
+            s=8,
+        )
+        plt.title(f"cycles vs first byte (mode {mode})")
+        plt.xlabel("first byte (0–255)")
+        plt.ylabel("cpu cycles")
+        plt.grid(True, linestyle="--", alpha=0.5)
+        plt.tight_layout()
+        plt.savefig(f"scatter_firstbyte_mode{mode}.png", dpi=200)
+        plt.close()
+
+        # 9. EXTRA: ANOVA-style residuals vs HW of first byte
+        plt.figure(figsize=(10, 5))
+        # compute mean per hw group (within this mode, across libs)
+        means_hw = sub.groupby("hw_first")["cycles_f"].transform("mean")
+        residuals = sub["cycles_f"] - means_hw
+
+        sns.scatterplot(
+            x=sub["hw_first"],
+            y=residuals,
+            hue=sub["lib"],
+            alpha=0.3,
+            s=8,
+        )
+        plt.axhline(0, linestyle="--", linewidth=1)
+        plt.title(f"ANOVA residuals vs HW(first byte) (mode {mode})")
+        plt.xlabel("hamming weight of first byte (0–8)")
+        plt.ylabel("residual cycles")
+        plt.grid(True, linestyle="--", alpha=0.5)
+        plt.tight_layout()
+        plt.savefig(f"anova_residuals_hw_mode{mode}.png", dpi=200)
         plt.close()
 
     print("\nall plots generated for each mode (TinyAES vs BearSSL)\n")

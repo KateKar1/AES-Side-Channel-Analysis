@@ -1,8 +1,11 @@
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <time.h>
 #include <string.h>
+#include <sched.h>
+#include <unistd.h>
 
 #include "tiny-AES-c/aes.h"
 #include "BearSSL/inc/bearssl_block.h"
@@ -48,13 +51,22 @@ static int hw_plaintext(const uint8_t pt[16]) {
 }
 
 int main(int argc, char *argv[]) {
-    int N = 10000;      // how many samples to run
-    const int K = 100;  // encryptions per run (for averaging)
+    int N = 500000;      // how many samples to run (more, since K=1)
+    const int K = 1;     // encryptions per run (no averaging)
     const int BYTES = 16;
 
-    // allow user to change N from terminal
+    // allow user to change N from terminal (unchanged)
     if (argc >= 2)
         N = atoi(argv[1]);
+
+    // pin this process to CPU core 0 to reduce scheduling noise
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(0, &set);
+    if (sched_setaffinity(0, sizeof(set), &set) != 0) {
+        perror("sched_setaffinity");
+        // not fatal; continue even if pinning fails
+    }
 
     printf("running aes timing tests for both libraries...\n");
     printf("N=%d, K=%d\n\n", N, K);
@@ -72,12 +84,21 @@ int main(int argc, char *argv[]) {
     br_aes_ct64_ctr_keys br_ctx;
     br_aes_ct64_ctr_init(&br_ctx, key, 16);
 
+    // small warm-up to let caches and branch predictors settle
+    for (int warm = 0; warm < 2000; warm++) {
+        memcpy(ct, pt, 16);
+        AES_ECB_encrypt(&tiny_ctx, ct);
+        uint8_t iv[16] = {0};
+        memcpy(ct, pt, 16);
+        br_aes_ct64_ctr_run(&br_ctx, iv, 0, ct, 16);
+    }
+
     // 0 = TinyAES, 1 = BearSSL
     for (int lib = 0; lib < 2; lib++) {
         const char *libname = (lib == 0) ? "TinyAES" : "BearSSL";
         printf("library: %s\n", libname);
 
-        // modes: 0=random, 1=fixed first byte, 2=all zero
+        // modes: 0=random, 1=only first byte varies, 2=all zero
         for (int mode = 0; mode < 3; mode++) {
             char filename[128];
             snprintf(filename, sizeof(filename),
@@ -98,15 +119,16 @@ int main(int argc, char *argv[]) {
             for (int i = 0; i < N; i++) {
                 // pick plaintext based on mode
                 switch (mode) {
-                    case 0: // random
+                    case 0: // random plaintext (all bytes random)
                         for (int j = 0; j < BYTES; j++)
                             pt[j] = rand() & 0xFF;
                         break;
-                    case 1: // same first byte
-                        pt[0] = 0x00;
-                        for (int j = 1; j < BYTES; j++)
-                            pt[j] = rand() & 0xFF;
+
+                    case 1: // only first byte varies, others zero
+                        memset(pt, 0x00, BYTES);
+                        pt[0] = (uint8_t)(i & 0xFF); // 0..255, repeating
                         break;
+
                     case 2: // all zero block
                         memset(pt, 0x00, BYTES);
                         break;
@@ -116,15 +138,15 @@ int main(int argc, char *argv[]) {
                 int hw_first = hw_byte(first);
                 int hw_all = hw_plaintext(pt);
 
-                // measure time (average of K runs)
+                // measure time (single encryption per sample)
                 start = rdtsc_start();
 
-                if (lib == 0) {
+                if (lib == 0) {  // TinyAES
                     for (int k = 0; k < K; k++) {
                         memcpy(ct, pt, 16);
                         AES_ECB_encrypt(&tiny_ctx, ct);
                     }
-                } else {
+                } else {         // BearSSL
                     for (int k = 0; k < K; k++) {
                         uint8_t iv[16] = {0};
                         memcpy(ct, pt, 16);
@@ -135,7 +157,7 @@ int main(int argc, char *argv[]) {
                 end = rdtsc_end();
 
                 uint64_t total_cycles = end - start;
-                uint64_t avg_cycles = total_cycles / K;
+                uint64_t avg_cycles = total_cycles / K; // K=1, so just total
 
                 fprintf(f, "%d,%d,%u,%d,%d,%llu\n",
                         i, mode, (unsigned)first, hw_first, hw_all,

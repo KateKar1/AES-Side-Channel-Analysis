@@ -1,33 +1,28 @@
 CC = gcc
-CFLAGS = -O2 -lm
+CFLAGS = -O2
+INCLUDES = -I BearSSL/inc -I BearSSL/src
 
-# Source files
 HARNESS = timingMeasurement.c
-TINY = tiny-AES-c/aes.c
+TINY    = tiny-AES-c/aes.c
+
 BEAR = BearSSL/src/symcipher/aes_ct64.c \
        BearSSL/src/symcipher/aes_ct64_enc.c \
        BearSSL/src/symcipher/aes_ct64_dec.c \
        BearSSL/src/symcipher/aes_ct64_ctr.c \
+       BearSSL/src/symcipher/aes_ct64_cbcenc.c \
        BearSSL/src/codec/dec32le.c \
        BearSSL/src/codec/enc32le.c
 
-# Executable
 EXE = timing_all
 
-# Default target
 all: $(EXE)
 
-# Build the unified timing harness (runs TinyAES + BearSSL automatically)
 $(EXE): $(HARNESS) $(TINY) $(BEAR)
-	$(CC) $(CFLAGS) -I BearSSL/inc -I BearSSL/src -o $(EXE) $(HARNESS) $(TINY) $(BEAR)
-	@echo "Built unified AES timing harness: $(EXE)"
+	$(CC) $(CFLAGS) $(INCLUDES) -o $(EXE) \
+	      $(HARNESS) $(TINY) $(BEAR)
 
-# Run the experiment (default: 10000 encryptions per mode)
-run:
+run: $(EXE)
 	./$(EXE) 10000
-	@echo "All timing CSVs generated."
 
-# Clean everything
 clean:
 	rm -f $(EXE) timing_*.csv
-	@echo "Cleaned all binaries and data files."

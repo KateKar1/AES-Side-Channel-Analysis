@@ -6,11 +6,12 @@
 // #include <string.h>
 // #include <sched.h>
 // #include <unistd.h>
+// #include <inttypes.h>
 
 // #include "tiny-AES-c/aes.h"
 // #include "BearSSL/inc/bearssl_block.h"
 
-// // get CPU cycle count before
+// /* read cycle counter (start) */
 // static inline uint64_t rdtsc_start(void) {
 //     unsigned int lo, hi;
 //     asm volatile ("cpuid\n\t"
@@ -20,7 +21,7 @@
 //     return ((uint64_t)hi << 32) | lo;
 // }
 
-// // get CPU cycle count after
+// /* read cycle counter (end) */
 // static inline uint64_t rdtsc_end(void) {
 //     unsigned int lo, hi;
 //     asm volatile ("rdtscp\n\t"
@@ -32,163 +33,175 @@
 //     return ((uint64_t)hi << 32) | lo;
 // }
 
-// // count number of 1 bits in a byte
+// /* hamming weight of a byte */
 // static int hw_byte(uint8_t x) {
 //     int c = 0;
-//     for (int i = 0; i < 8; i++) {
-//         c += (x >> i) & 1;
-//     }
+//     for (int i = 0; i < 8; i++) c += (x >> i) & 1;
 //     return c;
 // }
 
-// // hamming weight of full 16-byte block
-// static int hw_plaintext(const uint8_t pt[16]) {
+// /* hamming weight of 16-byte block */
+// static int hw_block16(const uint8_t b[16]) {
 //     int c = 0;
-//     for (int j = 0; j < 16; j++) {
-//         c += hw_byte(pt[j]);
-//     }
+//     for (int j = 0; j < 16; j++) c += hw_byte(b[j]);
 //     return c;
+// }
+
+// static void print_hex16(const uint8_t x[16]) {
+//     for (int i = 0; i < 16; i++) printf("%02x", x[i]);
 // }
 
 // int main(int argc, char *argv[]) {
-//     int N = 500000;      // how many samples to run (more, since K=1)
-//     const int K = 1;     // encryptions per run (no averaging)
+//     int N = 10000;          /* number of samples */
+//     const int K = 1;         /* encryptions per sample (kept as in your file) */
 //     const int BYTES = 16;
 
-//     // allow user to change N from terminal (unchanged)
-//     if (argc >= 2)
-//         N = atoi(argv[1]);
+//     if (argc >= 2) N = atoi(argv[1]);
 
-//     // pin this process to CPU core 0 to reduce scheduling noise
+//     /* pin process to core 0 */
 //     cpu_set_t set;
 //     CPU_ZERO(&set);
 //     CPU_SET(0, &set);
 //     if (sched_setaffinity(0, sizeof(set), &set) != 0) {
 //         perror("sched_setaffinity");
-//         // not fatal; continue even if pinning fails
 //     }
 
-//     printf("running aes timing tests for both libraries...\n");
-//     printf("N=%d, K=%d\n\n", N, K);
+//     srand(42); /* fixed seed for repeatability */
 
-//     uint8_t key[16] = {0};
+//     /* generate ONE fixed random key (used for all measurements) */
+//     uint8_t key[16];
+//     for (int i = 0; i < 16; i++) key[i] = (uint8_t)(rand() & 0xFF);
+
+//     /* print metadata */
+//     printf("=== AES Timing Experiment Metadata ===\n");
+//     printf("N=%d, K=%d\n", N, K);
+//     printf("CPU affinity: core 0 (requested)\n");
+//     printf("Fixed AES key: ");
+//     print_hex16(key);
+//     printf("\n");
+//     printf("======================================\n\n");
+
 //     uint8_t pt[16], ct[16];
-//     uint64_t start, end;
 
-//     srand(42); // fixed seed so results repeat
+//     /* IV template (constant zeros) for CBC */
+//     uint8_t iv0[16] = {0};
+//     uint8_t iv[16];
 
-//     // init both aes contexts
+//     /* init both aes contexts once with the fixed key */
 //     struct AES_ctx tiny_ctx;
 //     AES_init_ctx(&tiny_ctx, key);
 
-//     br_aes_ct64_ctr_keys br_ctx;
-//     br_aes_ct64_ctr_init(&br_ctx, key, 16);
+//     /* BearSSL: CBC encryption context (block-based) */
+//     br_aes_ct64_cbcenc_keys br_ctx;
+//     br_aes_ct64_cbcenc_init(&br_ctx, key, 16);
 
-//     // small warm-up to let caches and branch predictors settle
-//     memset(pt, 0, 16);
+//     /* warm-up: ensure pt/ct are initialized */
+//     memset(pt, 0, BYTES);
+//     memset(ct, 0, BYTES);
 
 //     for (int warm = 0; warm < 2000; warm++) {
-//         memcpy(ct, pt, 16);
+//         memcpy(ct, pt, BYTES);
 //         AES_ECB_encrypt(&tiny_ctx, ct);
-//         uint8_t iv[16] = {0};
-//         memcpy(ct, pt, 16);
-//         br_aes_ct64_ctr_run(&br_ctx, iv, 0, ct, 16);
+
+//         memcpy(ct, pt, BYTES);
+//         memcpy(iv, iv0, BYTES);
+//         br_aes_ct64_cbcenc_run(&br_ctx, iv, ct, BYTES);
 //     }
 
-//     // 0 = TinyAES, 1 = BearSSL
+//     /* lib loop: 0=TinyAES, 1=BearSSL */
 //     for (int lib = 0; lib < 2; lib++) {
 //         const char *libname = (lib == 0) ? "TinyAES" : "BearSSL";
-//         printf("library: %s\n", libname);
+//         printf("Library: %s\n", libname);
 
-//         // modes: 0=random, 1=only first byte varies, 2=all zero
+//         /* modes: 0=random, 1=pt[0] cycles 0..255 + others random, 2=all zero */
 //         for (int mode = 0; mode < 3; mode++) {
+
+//             if (mode == 0) printf("  Mode 0: random plaintext\n");
+//             if (mode == 1) printf("  Mode 1: pt[0] cycles 0..255, others random\n");
+//             if (mode == 2) printf("  Mode 2: all-zero plaintext\n");
+
 //             char filename[128];
 //             snprintf(filename, sizeof(filename),
 //                      "timing_%s_mode%d.csv", libname, mode);
 
 //             FILE *f = fopen(filename, "w");
 //             if (!f) {
-//                 perror("error creating csv file");
+//                 perror("fopen");
 //                 return 1;
 //             }
 
+//             /* CSV header + key annotation */
 //             fprintf(f, "# %s aes timing data\n", libname);
 //             fprintf(f, "# mode=%d, N=%d, K=%d\n", mode, N, K);
+//             fprintf(f, "# fixed_key=");
+//             for (int i = 0; i < 16; i++) fprintf(f, "%02x", key[i]);
+//             fprintf(f, "\n");
 //             fprintf(f, "run_id,mode,first_byte,hw_first,hw_plain,cycles\n");
 
-//             printf("  mode %d -> writing %s\n", mode, filename);
+//             /* per-mode timing summary */
+//             uint64_t min_cycles = UINT64_MAX;
+//             uint64_t max_cycles = 0;
+//             uint64_t sum_cycles = 0;
 
 //             for (int i = 0; i < N; i++) {
-//                 // pick plaintext based on mode
-//                 switch (mode) {
-//                     case 0: // random plaintext (all bytes random)
-//                         for (int j = 0; j < BYTES; j++)
-//                             pt[j] = rand() & 0xFF;
-//                         break;
 
-//                                 case 1: { // fixed first byte, others random
-//                     static uint8_t fixed_byte;
-//                     static int initialized = 0;
-
-//                     if (!initialized) {
-//                         fixed_byte = (uint8_t)(rand() & 0xFF); // fixed random once
-//                         initialized = 1;
-//                     }
-
-//                     pt[0] = fixed_byte;
-//                     for (int j = 1; j < BYTES; j++) {
+//                 /* pick plaintext based on mode */
+//                 if (mode == 0) {
+//                     for (int j = 0; j < BYTES; j++)
 //                         pt[j] = (uint8_t)(rand() & 0xFF);
-//                     }
-//                     break;
-// }
 
+//                 } else if (mode == 1) {
+//                     /* CHANGED: pt[0] cycles 0..255 (repeats) */
+//                     pt[0] = (uint8_t)(i & 0xFF);
+//                     for (int j = 1; j < BYTES; j++)
+//                         pt[j] = (uint8_t)(rand() & 0xFF);
 
-//                     case 2: // all zero block
-//                         memset(pt, 0x00, BYTES);
-//                         break;
+//                 } else {
+//                     memset(pt, 0x00, BYTES);
 //                 }
 
 //                 uint8_t first = pt[0];
 //                 int hw_first = hw_byte(first);
-//                 int hw_all = hw_plaintext(pt);
+//                 int hw_all   = hw_block16(pt);
 
-//                 // measure time (single encryption per sample)
-//                 start = rdtsc_start();
-
-//                 if (lib == 0) {  // TinyAES
-//                     for (int k = 0; k < K; k++) {
-//                         memcpy(ct, pt, 16);
-//                         AES_ECB_encrypt(&tiny_ctx, ct);
-//                     }
-//                 } else {         // BearSSL
-//                     for (int k = 0; k < K; k++) {
-//                         uint8_t iv[16] = {0};
-//                         memcpy(ct, pt, 16);
-//                         br_aes_ct64_ctr_run(&br_ctx, iv, 0, ct, 16);
-//                     }
+//                 /* ---- prepare outside timed region ---- */
+//                 memcpy(ct, pt, BYTES);
+//                 if (lib == 1) {
+//                     memcpy(iv, iv0, BYTES);  /* CBC modifies IV, reset each sample */
 //                 }
 
-//                 end = rdtsc_end();
+//                 /* ---- timed region: crypto only ---- */
+//                 uint64_t start = rdtsc_start();
 
-//                 uint64_t total_cycles = end - start;
-//                 uint64_t avg_cycles = total_cycles / K; // K=1, so just total
+//                 if (lib == 0) {
+//                     /* TinyAES single-block ECB */
+//                     AES_ECB_encrypt(&tiny_ctx, ct);
+//                 } else {
+//                     /* BearSSL single-block CBCENC run */
+//                     br_aes_ct64_cbcenc_run(&br_ctx, iv, ct, BYTES);
+//                 }
 
-//                 fprintf(f, "%d,%d,%u,%d,%d,%llu\n",
-//                         i, mode, (unsigned)first, hw_first, hw_all,
-//                         (unsigned long long)avg_cycles);
+//                 uint64_t end = rdtsc_end();
+//                 uint64_t cycles = (end - start) / (uint64_t)K; /* K=1 here */
+
+//                 /* update summary */
+//                 sum_cycles += cycles;
+//                 if (cycles < min_cycles) min_cycles = cycles;
+//                 if (cycles > max_cycles) max_cycles = cycles;
+
+//                 fprintf(f, "%d,%d,%u,%d,%d,%" PRIu64 "\n",
+//                         i, mode, (unsigned)first, hw_first, hw_all, cycles);
 //             }
 
 //             fclose(f);
+
+//             printf("    wrote %s\n", filename);
+//             printf("    cycles: min=%" PRIu64 " max=%" PRIu64 " avg=%.2f\n\n",
+//                    min_cycles, max_cycles, (double)sum_cycles / (double)N);
 //         }
 //     }
 
-//     printf("\nall csv files created\n");
-//     printf("timing_TinyAES_mode0.csv\n");
-//     printf("timing_TinyAES_mode1.csv\n");
-//     printf("timing_TinyAES_mode2.csv\n");
-//     printf("timing_BearSSL_mode0.csv\n");
-//     printf("timing_BearSSL_mode1.csv\n");
-//     printf("timing_BearSSL_mode2.csv\n");
+//     printf("Done. CSV files created for TinyAES and BearSSL.\n");
 //     return 0;
 // }
 
@@ -201,13 +214,20 @@
 #include <string.h>
 #include <sched.h>
 #include <unistd.h>
-
+#include <inttypes.h>
 
 #include "tiny-AES-c/aes.h"
-#include "BearSSL/inc/bearssl_block.h"
 
+/*
+ * IMPORTANT:
+ * We use BearSSL *internal* APIs to get raw AES-ECB block encryption for ct64,
+ * because this BearSSL version does not expose a public ECB/block-cipher API.
+ *
+ * You must compile with: -I BearSSL/src (so "inner.h" is found)
+ */
+#include "inner.h"
 
-// get CPU cycle count before
+/* read cycle counter (start) */
 static inline uint64_t rdtsc_start(void) {
     unsigned int lo, hi;
     asm volatile ("cpuid\n\t"
@@ -217,8 +237,7 @@ static inline uint64_t rdtsc_start(void) {
     return ((uint64_t)hi << 32) | lo;
 }
 
-
-// get CPU cycle count after
+/* read cycle counter (end) */
 static inline uint64_t rdtsc_end(void) {
     unsigned int lo, hi;
     asm volatile ("rdtscp\n\t"
@@ -230,180 +249,212 @@ static inline uint64_t rdtsc_end(void) {
     return ((uint64_t)hi << 32) | lo;
 }
 
-
-// count number of 1 bits in a byte
+/* hamming weight of a byte */
 static int hw_byte(uint8_t x) {
     int c = 0;
-    for (int i = 0; i < 8; i++) {
-        c += (x >> i) & 1;
-    }
+    for (int i = 0; i < 8; i++) c += (x >> i) & 1;
     return c;
 }
 
-
-// hamming weight of full 16-byte block
-static int hw_plaintext(const uint8_t pt[16]) {
+/* hamming weight of 16-byte block */
+static int hw_block16(const uint8_t b[16]) {
     int c = 0;
-    for (int j = 0; j < 16; j++) {
-        c += hw_byte(pt[j]);
-    }
+    for (int j = 0; j < 16; j++) c += hw_byte(b[j]);
     return c;
 }
 
+static void print_hex16(const uint8_t x[16]) {
+    for (int i = 0; i < 16; i++) printf("%02x", x[i]);
+}
+
+/* ---- BearSSL ct64 ECB wrapper (internal) ----
+ * ct64 bitslice encrypt processes 4 blocks in parallel (64 bytes).
+ * For ECB(1 block), we replicate the same block 4 times and return block0.
+ */
+typedef struct {
+    unsigned num_rounds;
+    uint64_t sk_exp[120];   /* expanded key schedule (size used by BearSSL ct64 code) */
+} bearssl_ct64_ecb_ctx;
+
+static void bearssl_ct64_ecb_init(bearssl_ct64_ecb_ctx *ctx,
+                                 const uint8_t key[16], size_t key_len)
+{
+    uint64_t comp_skey[60]; /* compressed schedule (ct64 uses up to 60 u64 words) */
+    ctx->num_rounds = br_aes_ct64_keysched(comp_skey, key, key_len);
+    br_aes_ct64_skey_expand(ctx->sk_exp, ctx->num_rounds, comp_skey);
+}
+
+static inline void bearssl_ct64_ecb_encrypt_1block(const bearssl_ct64_ecb_ctx *ctx,
+                                                  uint8_t block[16])
+{
+    uint32_t w[16];
+    uint32_t a0 = br_dec32le(block + 0);
+    uint32_t a1 = br_dec32le(block + 4);
+    uint32_t a2 = br_dec32le(block + 8);
+    uint32_t a3 = br_dec32le(block + 12);
+
+    /* replicate block into 4 blocks */
+    for (int k = 0; k < 4; k++) {
+        w[k*4 + 0] = a0;
+        w[k*4 + 1] = a1;
+        w[k*4 + 2] = a2;
+        w[k*4 + 3] = a3;
+    }
+
+    uint64_t q[8];
+
+    /* pack 4 blocks -> bitsliced state */
+    br_aes_ct64_interleave_in(&q[0], &q[4], w);
+    br_aes_ct64_ortho(q);
+
+    /* encrypt */
+    br_aes_ct64_bitslice_encrypt(ctx->num_rounds, ctx->sk_exp, q);
+
+    /* unpack */
+    br_aes_ct64_ortho(q);
+    for (int i = 0; i < 4; i++) {
+        br_aes_ct64_interleave_out(w + (i << 2), q[i], q[i + 4]);
+    }
+
+    /* write back only block0 */
+    br_enc32le(block + 0,  w[0]);
+    br_enc32le(block + 4,  w[1]);
+    br_enc32le(block + 8,  w[2]);
+    br_enc32le(block + 12, w[3]);
+}
 
 int main(int argc, char *argv[]) {
-    int N = 500000;      // how many samples to run (more, since K=1)
-    const int K = 1;     // encryptions per run (no averaging)
+    int N = 20000;          /* number of samples */
+    const int K = 10;        /* encryptions per sample */
     const int BYTES = 16;
 
+    if (argc >= 2) N = atoi(argv[1]);
 
-    // allow user to change N from terminal (unchanged)
-    if (argc >= 2)
-        N = atoi(argv[1]);
-
-
-    // pin this process to CPU core 0 to reduce scheduling noise
+    /* pin process to core 0 */
     cpu_set_t set;
     CPU_ZERO(&set);
     CPU_SET(0, &set);
     if (sched_setaffinity(0, sizeof(set), &set) != 0) {
         perror("sched_setaffinity");
-        // not fatal; continue even if pinning fails
     }
 
+    srand(42); /* fixed seed for repeatability */
 
-    printf("running aes timing tests for both libraries...\n");
-    printf("N=%d, K=%d\n\n", N, K);
+    /* generate ONE fixed random key (used for all measurements) */
+    uint8_t key[16];
+    for (int i = 0; i < 16; i++) key[i] = (uint8_t)(rand() & 0xFF);
 
+    /* print metadata */
+    printf("=== AES Timing Experiment Metadata ===\n");
+    printf("N=%d, K=%d\n", N, K);
+    printf("CPU affinity: core 0 (requested)\n");
+    printf("Fixed AES key: ");
+    print_hex16(key);
+    printf("\n");
+    printf("AES operation: ECB encrypt 1 block for BOTH implementations\n");
+    printf("BearSSL ECB: implemented via internal ct64 bitslice (inner.h)\n");
+    printf("======================================\n\n");
 
-    uint8_t key[16] = {0};
     uint8_t pt[16], ct[16];
-    uint64_t start, end;
 
-
-    srand(42); // fixed seed so results repeat
-
-
-    // init both aes contexts
+    /* init both aes contexts once with the fixed key */
     struct AES_ctx tiny_ctx;
     AES_init_ctx(&tiny_ctx, key);
 
+    bearssl_ct64_ecb_ctx br_ecb;
+    bearssl_ct64_ecb_init(&br_ecb, key, 16);
 
-    br_aes_ct64_ctr_keys br_ctx;
-    br_aes_ct64_ctr_init(&br_ctx, key, 16);
-
-
-    // small warm-up to let caches and branch predictors settle
+    /* warm-up */
+    memset(pt, 0, BYTES);
+    memset(ct, 0, BYTES);
     for (int warm = 0; warm < 2000; warm++) {
-        memcpy(ct, pt, 16);
+        memcpy(ct, pt, BYTES);
         AES_ECB_encrypt(&tiny_ctx, ct);
-        uint8_t iv[16] = {0};
-        memcpy(ct, pt, 16);
-        br_aes_ct64_ctr_run(&br_ctx, iv, 0, ct, 16);
+
+        memcpy(ct, pt, BYTES);
+        bearssl_ct64_ecb_encrypt_1block(&br_ecb, ct);
     }
 
-
-    // 0 = TinyAES, 1 = BearSSL
+    /* lib loop: 0=TinyAES, 1=BearSSL */
     for (int lib = 0; lib < 2; lib++) {
         const char *libname = (lib == 0) ? "TinyAES" : "BearSSL";
-        printf("library: %s\n", libname);
+        printf("Library: %s\n", libname);
 
-
-        // modes: 0=random, 1=only first byte varies, 2=all zero
+        /* modes: 0=random, 1=pt[0] cycles 0..255 + others random, 2=all zero */
         for (int mode = 0; mode < 3; mode++) {
+
+            if (mode == 0) printf("  Mode 0: random plaintext\n");
+            if (mode == 1) printf("  Mode 1: pt[0] cycles 0..255, others random\n");
+            if (mode == 2) printf("  Mode 2: all-zero plaintext\n");
+
             char filename[128];
             snprintf(filename, sizeof(filename),
                      "timing_%s_mode%d.csv", libname, mode);
 
-
             FILE *f = fopen(filename, "w");
             if (!f) {
-                perror("error creating csv file");
+                perror("fopen");
                 return 1;
             }
 
-
             fprintf(f, "# %s aes timing data\n", libname);
             fprintf(f, "# mode=%d, N=%d, K=%d\n", mode, N, K);
+            fprintf(f, "# fixed_key=");
+            for (int i = 0; i < 16; i++) fprintf(f, "%02x", key[i]);
+            fprintf(f, "\n");
+            fprintf(f, "# AES operation: ECB encrypt 1 block\n");
             fprintf(f, "run_id,mode,first_byte,hw_first,hw_plain,cycles\n");
 
-
-            printf("  mode %d -> writing %s\n", mode, filename);
-
+            uint64_t min_cycles = UINT64_MAX;
+            uint64_t max_cycles = 0;
+            uint64_t sum_cycles = 0;
 
             for (int i = 0; i < N; i++) {
-                // pick plaintext based on mode
-                switch (mode) {
-                    case 0: // random plaintext (all bytes random)
-                        for (int j = 0; j < BYTES; j++)
-                            pt[j] = rand() & 0xFF;
-                        break;
 
-
-                   
-
-                  case 1: // first byte varies, others random
-                   pt[0] = (uint8_t)(i & 0xFF);
-                   for (int j = 1; j < BYTES; j++)
-                    pt[j] = rand() & 0xFF; 
-                    break;
-
-
-                    case 2: // all zero block
-                        memset(pt, 0x00, BYTES);
-                        break;
+                if (mode == 0) {
+                    for (int j = 0; j < BYTES; j++)
+                        pt[j] = (uint8_t)(rand() & 0xFF);
+                } else if (mode == 1) {
+                    pt[0] = (uint8_t)(i & 0xFF);
+                    for (int j = 1; j < BYTES; j++)
+                        pt[j] = (uint8_t)(rand() & 0xFF);
+                } else {
+                    memset(pt, 0x00, BYTES);
                 }
-
 
                 uint8_t first = pt[0];
                 int hw_first = hw_byte(first);
-                int hw_all = hw_plaintext(pt);
+                int hw_all   = hw_block16(pt);
 
+                memcpy(ct, pt, BYTES);
 
-                // measure time (single encryption per sample)
-                start = rdtsc_start();
+                uint64_t start = rdtsc_start();
 
-
-                if (lib == 0) {  // TinyAES
-                    for (int k = 0; k < K; k++) {
-                        memcpy(ct, pt, 16);
-                        AES_ECB_encrypt(&tiny_ctx, ct);
-                    }
-                } else {         // BearSSL
-                    for (int k = 0; k < K; k++) {
-                        uint8_t iv[16] = {0};
-                        memcpy(ct, pt, 16);
-                        br_aes_ct64_ctr_run(&br_ctx, iv, 0, ct, 16);
-                    }
+                if (lib == 0) {
+                    AES_ECB_encrypt(&tiny_ctx, ct);
+                } else {
+                    bearssl_ct64_ecb_encrypt_1block(&br_ecb, ct);
                 }
 
+                uint64_t end = rdtsc_end();
+                uint64_t cycles = (end - start) / (uint64_t)K;
 
-                end = rdtsc_end();
+                sum_cycles += cycles;
+                if (cycles < min_cycles) min_cycles = cycles;
+                if (cycles > max_cycles) max_cycles = cycles;
 
-
-                uint64_t total_cycles = end - start;
-                uint64_t avg_cycles = total_cycles / K; // K=1, so just total
-
-
-                fprintf(f, "%d,%d,%u,%d,%d,%llu\n",
-                        i, mode, (unsigned)first, hw_first, hw_all,
-                        (unsigned long long)avg_cycles);
+                fprintf(f, "%d,%d,%u,%d,%d,%" PRIu64 "\n",
+                        i, mode, (unsigned)first, hw_first, hw_all, cycles);
             }
 
-
             fclose(f);
+
+            printf("    wrote %s\n", filename);
+            printf("    cycles: min=%" PRIu64 " max=%" PRIu64 " avg=%.2f\n\n",
+                   min_cycles, max_cycles, (double)sum_cycles / (double)N);
         }
     }
 
-
-    printf("\nall csv files created\n");
-    printf("timing_TinyAES_mode0.csv\n");
-    printf("timing_TinyAES_mode1.csv\n");
-    printf("timing_TinyAES_mode2.csv\n");
-    printf("timing_BearSSL_mode0.csv\n");
-    printf("timing_BearSSL_mode1.csv\n");
-    printf("timing_BearSSL_mode2.csv\n");
+    printf("Done. CSV files created for TinyAES and BearSSL.\n");
     return 0;
 }
-
-

@@ -1,10 +1,19 @@
 CC = gcc
-CFLAGS = -O2
-INCLUDES = -I BearSSL/inc -I BearSSL/src
 
+# Optimization + CPU features
+# -maes is fine even if only OpenSSL benefits; keep it since you already used it.
+CFLAGS = -O3 -march=native -maes
+
+# Include paths (BearSSL internal headers + project root for includes)
+INCLUDES = -I . -I BearSSL/inc -I BearSSL/src
+
+# Harness source (same filename as your current project)
 HARNESS = timingMeasurement.c
-TINY    = tiny-AES-c/aes.c
 
+# TinyAES source
+TINY = tiny-AES-c/aes.c
+
+# BearSSL ct64 sources (same as you had)
 BEAR = BearSSL/src/symcipher/aes_ct64.c \
        BearSSL/src/symcipher/aes_ct64_enc.c \
        BearSSL/src/symcipher/aes_ct64_dec.c \
@@ -13,16 +22,52 @@ BEAR = BearSSL/src/symcipher/aes_ct64.c \
        BearSSL/src/codec/dec32le.c \
        BearSSL/src/codec/enc32le.c
 
-EXE = timing_all
+# OpenSSL crypto library
+LIBS = -lcrypto
 
-all: $(EXE)
+# Executables
+EXE_TINY  = timing_tinyaes
+EXE_BEAR  = timing_bearssl
+EXE_OSSL  = timing_openssl
 
-$(EXE): $(HARNESS) $(TINY) $(BEAR)
-	$(CC) $(CFLAGS) $(INCLUDES) -o $(EXE) \
-	      $(HARNESS) $(TINY) $(BEAR)
+.PHONY: all clean run run_part3 run_part4
 
-run: $(EXE)
-	./$(EXE) 10000
+all: $(EXE_TINY) $(EXE_BEAR) $(EXE_OSSL)
+
+# ------------------------------------------------------------
+# TinyAES only (unsafe for Part 3)
+# ------------------------------------------------------------
+$(EXE_TINY): $(HARNESS) $(TINY)
+	$(CC) $(CFLAGS) $(INCLUDES) -DTARGET_TINYAES \
+	      -o $(EXE_TINY) $(HARNESS) $(TINY)
+
+# ------------------------------------------------------------
+# BearSSL ct64 only (safe for Part 3)
+# ------------------------------------------------------------
+$(EXE_BEAR): $(HARNESS) $(BEAR)
+	$(CC) $(CFLAGS) $(INCLUDES) -DTARGET_BEARSSL \
+	      -o $(EXE_BEAR) $(HARNESS) $(BEAR)
+
+# ------------------------------------------------------------
+# OpenSSL low-level AES (Part 4 baseline; uses AES-NI when available)
+# ------------------------------------------------------------
+$(EXE_OSSL): $(HARNESS)
+	$(CC) $(CFLAGS) $(INCLUDES) -DTARGET_OPENSSL \
+	      -o $(EXE_OSSL) $(HARNESS) $(LIBS)
+
+# ------------------------------------------------------------
+# Run helpers
+# Arguments are: N K SEED CORE EVICT_MB
+# Use EVICT_MB=0 for "natural" behavior.
+# ------------------------------------------------------------
+run_part3: all
+	./$(EXE_TINY) 102400 1 42 0 0
+	./$(EXE_BEAR) 102400 1 42 0 0
+
+run_part4: all
+	./$(EXE_OSSL) 102400 1 42 0 0
+
+run: run_part3 run_part4
 
 clean:
-	rm -f $(EXE) timing_*.csv
+	rm -f $(EXE_TINY) $(EXE_BEAR) $(EXE_OSSL) timing_*.csv

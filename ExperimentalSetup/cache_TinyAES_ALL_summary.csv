@@ -1,0 +1,4 @@
+file,N,acc_chosen_eq_pred,acc_argmin_eq_pred,chi2,dof,cramers_v,mean_miss_minus_hit
+/mnt/c/Users/maria/HY458_PartB/ExperimentalSetup/cache_TinyAES_mode0.csv,102400,0.250126953125,0.250126953125,11.073278019396803,9,0.0060038176926067045,12.9376171875
+/mnt/c/Users/maria/HY458_PartB/ExperimentalSetup/cache_TinyAES_mode1.csv,102400,0.25294921875,0.25294921875,14.802533150788026,9,0.006941565332609649,-10.086328125000001
+/mnt/c/Users/maria/HY458_PartB/ExperimentalSetup/cache_TinyAES_mode2.csv,102400,0.200888671875,0.200888671875,0.0,9,0.0,5.722138671875001

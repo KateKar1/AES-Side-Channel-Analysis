@@ -17,6 +17,12 @@ except Exception:
     HAVE_SCIPY = False
 
 # ----------------------------------------------------------------------
+# Config
+# ----------------------------------------------------------------------
+LIB_ORDER = ["TinyAES", "BearSSL", "OpenSSL"]   # Part 4: include AES-NI (OpenSSL)
+MODES = [0, 1, 2]
+
+# ----------------------------------------------------------------------
 # Data loading
 # ----------------------------------------------------------------------
 def load_all_data():
@@ -28,14 +34,44 @@ def load_all_data():
     for f in files:
         parts = f.stem.split("_")
         # expected: timing_<Lib>_mode<d>.csv
+        if len(parts) < 3:
+            continue
         lib = parts[1]
-        mode = int(parts[2][-1])
+        try:
+            mode = int(parts[2].replace("mode", ""))
+        except Exception:
+            mode = int(parts[2][-1])
+
         df = pd.read_csv(f, comment="#")
         df["lib"] = lib
         df["mode"] = mode
         dfs.append(df)
 
-    return pd.concat(dfs, ignore_index=True)
+    if not dfs:
+        raise FileNotFoundError("Found timing_*_mode*.csv but none could be parsed.")
+
+    out = pd.concat(dfs, ignore_index=True)
+
+    # REQUIRED columns (updated: includes xor_key0 + bucket16_xor_key0)
+    expected_cols = {
+        "run_id", "mode", "first_byte",
+        "xor_key0", "bucket16_xor_key0",
+        "hw_first", "hw_plain", "cycles", "lib"
+    }
+    missing = expected_cols - set(out.columns)
+    if missing:
+        raise ValueError(f"CSV missing required columns: {sorted(missing)}")
+
+    # Normalize types
+    out["mode"] = out["mode"].astype(int)
+    out["first_byte"] = out["first_byte"].astype(int)
+    out["xor_key0"] = out["xor_key0"].astype(int)
+    out["bucket16_xor_key0"] = out["bucket16_xor_key0"].astype(int)
+    out["hw_first"] = out["hw_first"].astype(int)
+    out["hw_plain"] = out["hw_plain"].astype(int)
+    out["cycles"] = out["cycles"].astype(float)
+
+    return out
 
 # ----------------------------------------------------------------------
 # Basic stats
@@ -122,7 +158,7 @@ def welch_t_test_full(x, y):
         # fallback normal approximation (reasonable for large dof)
         p_two = 2.0 * (1.0 - 0.5 * (1.0 + math.erf(abs(t) / math.sqrt(2.0))))
 
-    # Effect size: Hedges' g (bias-corrected Cohen's d using pooled SD)
+    # Effect size: Hedges' g
     df_pooled = (n1 + n2 - 2)
     if df_pooled <= 0:
         hedges_g = np.nan
@@ -132,7 +168,7 @@ def welch_t_test_full(x, y):
             hedges_g = np.nan
         else:
             d = mean_diff / s_pooled
-            J = 1.0 - (3.0 / (4.0 * (n1 + n2) - 9.0))  # small sample correction
+            J = 1.0 - (3.0 / (4.0 * (n1 + n2) - 9.0))
             hedges_g = J * d
 
     return {
@@ -199,6 +235,9 @@ def pearson_corr(x, y):
     if len(x) < 3:
         return {"r": np.nan, "p": np.nan}
 
+    if np.std(x) == 0.0 or np.std(y) == 0.0:
+        return {"r": np.nan, "p": np.nan}
+
     if HAVE_SCIPY:
         r, p = sp_stats.pearsonr(x, y)
         return {"r": float(r), "p": float(p)}
@@ -207,11 +246,72 @@ def pearson_corr(x, y):
         return {"r": float(r), "p": np.nan}
 
 # ----------------------------------------------------------------------
+# Part 4 helper: estimate leakage vs noise (mode0 total variance vs mode2 noise)
+# ----------------------------------------------------------------------
+def _trimmed_std(series: pd.Series, lo=0.01, hi=0.99) -> float:
+    x = series.astype(float).to_numpy()
+    if x.size < 2:
+        return np.nan
+    qlo, qhi = np.quantile(x, [lo, hi])
+    x = x[(x >= qlo) & (x <= qhi)]
+    if x.size < 2:
+        return np.nan
+    return float(np.std(x, ddof=1))
+
+def leakage_noise_summary(df: pd.DataFrame, libs: list[str]):
+    col = "cycles_f" if "cycles_f" in df.columns else "cycles"
+
+    rows = []
+    for lib in libs:
+        d_noise = df[(df["lib"] == lib) & (df["mode"] == 2)][col]
+        d_sig   = df[(df["lib"] == lib) & (df["mode"] == 0)][col]
+
+        if len(d_noise) < 2 or len(d_sig) < 2:
+            rows.append({
+                "lib": lib,
+                "n_mode2": int(len(d_noise)),
+                "n_mode0": int(len(d_sig)),
+                "noise_std": np.nan,
+                "total_std": np.nan,
+                "leakage_std": np.nan,
+                "snr": np.nan,
+                "note": "missing data"
+            })
+            continue
+
+        noise_std = _trimmed_std(d_noise, 0.01, 0.99)
+        total_std = _trimmed_std(d_sig,   0.01, 0.99)
+
+        if not np.isfinite(noise_std) or not np.isfinite(total_std):
+            leakage_std = np.nan
+            snr = np.nan
+        else:
+            leakage_std = float(np.sqrt(max(0.0, total_std**2 - noise_std**2)))
+            snr = float(leakage_std / noise_std) if noise_std > 0 else np.nan
+
+        rows.append({
+            "lib": lib,
+            "n_mode2": int(len(d_noise)),
+            "n_mode0": int(len(d_sig)),
+            "noise_std": noise_std,
+            "total_std": total_std,
+            "leakage_std": leakage_std,
+            "snr": snr,
+            "note": ""
+        })
+
+    return pd.DataFrame(rows)
+
+# ----------------------------------------------------------------------
 # Main
 # ----------------------------------------------------------------------
 def main():
     df = load_all_data()
-    print("Loaded timing data:")
+
+    libs_present = sorted(df["lib"].unique())
+    libs = [x for x in LIB_ORDER if x in libs_present] + [x for x in libs_present if x not in LIB_ORDER]
+
+    print("Loaded timing data (counts):")
     print(df.groupby(["lib", "mode"]).size())
 
     # Filter extreme outliers to make distribution plots cleaner (per lib+mode)
@@ -279,7 +379,7 @@ def main():
     # Cross-mode Welch tests per lib (mode0 vs mode1 vs mode2)
     # ------------------------------------------------------------------
     welch_modes = []
-    for lib in df["lib"].unique():
+    for lib in libs_present:
         for a, b in [(0, 1), (0, 2), (1, 2)]:
             g0 = df[(df["lib"] == lib) & (df["mode"] == a)]["cycles_f"]
             g1 = df[(df["lib"] == lib) & (df["mode"] == b)]["cycles_f"]
@@ -336,7 +436,7 @@ def main():
     print("Saved: anova_per_lib_mode.csv")
 
     anova_modes = []
-    for lib in df["lib"].unique():
+    for lib in libs_present:
         groups_modes = []
         for mode in sorted(df["mode"].unique()):
             arr = df[(df["lib"] == lib) & (df["mode"] == mode)]["cycles_f"].to_numpy()
@@ -375,8 +475,48 @@ def main():
     print("Saved: correlations_per_lib_mode.csv")
 
     # ------------------------------------------------------------------
-    # Exploratory scan example: TinyAES bucket16 vs rest (per mode)
-    # Compute p-values + Holm correction + effect sizes.
+    # NEW (Part 3–aligned): ANOVA by bucket16_xor_key0 per (lib, mode)
+    # ------------------------------------------------------------------
+    anova_xor_rows = []
+    for (lib, mode), g in df.groupby(["lib", "mode"]):
+        groups_b = []
+        for b in sorted(g["bucket16_xor_key0"].unique()):
+            arr = g[g["bucket16_xor_key0"] == b]["cycles_f"].to_numpy()
+            if len(arr) >= 2:
+                groups_b.append(arr)
+        a_b = anova_one_way_full(groups_b)
+
+        anova_xor_rows.append({
+            "lib": lib, "mode": mode,
+            "F_bucket16_xor_key0": a_b["F"],
+            "df_between_bucket16_xor_key0": a_b["df_between"],
+            "df_within_bucket16_xor_key0": a_b["df_within"],
+            "p_bucket16_xor_key0": a_b["p"],
+            "eta2_bucket16_xor_key0": a_b["eta2"],
+            "num_bucket_groups": len(groups_b),
+        })
+
+    pd.DataFrame(anova_xor_rows).to_csv("anova_bucket16_xor_key0_per_lib_mode.csv", index=False)
+    print("Saved: anova_bucket16_xor_key0_per_lib_mode.csv")
+
+    # ------------------------------------------------------------------
+    # NEW: Correlation between cycles and xor_key0 (per lib+mode)
+    # ------------------------------------------------------------------
+    corr_xor_rows = []
+    for (lib, mode), g in df.groupby(["lib", "mode"]):
+        c = pearson_corr(g["cycles_f"].to_numpy(), g["xor_key0"].to_numpy())
+        corr_xor_rows.append({
+            "lib": lib, "mode": mode,
+            "pearson_r_cycles_vs_xor_key0": c["r"],
+            "p_cycles_vs_xor_key0": c["p"],
+        })
+
+    pd.DataFrame(corr_xor_rows).to_csv("correlations_xor_key0_per_lib_mode.csv", index=False)
+    print("Saved: correlations_xor_key0_per_lib_mode.csv")
+
+    # ------------------------------------------------------------------
+    # Exploratory scan: TinyAES bucket16 (plaintext) vs rest (per mode)
+    # (kept as you had it)
     # ------------------------------------------------------------------
     scan_rows = []
     for mode in sorted(df["mode"].unique()):
@@ -416,20 +556,68 @@ def main():
     print("Saved: tinyAES_bucket16_scan_holm.csv")
 
     # ------------------------------------------------------------------
-    # Plotting per mode (RESTORED: same plot set as your earlier version)
+    # NEW (Part 3–aligned): TinyAES bucket16_xor_key0 vs rest (per mode)
+    # ------------------------------------------------------------------
+    scan_xor_rows = []
+    for mode in sorted(df["mode"].unique()):
+        sub = df[(df["mode"] == mode) & (df["lib"] == "TinyAES")].copy()
+        if sub.empty:
+            continue
+
+        pvals = []
+        tmp = []
+        buckets = sorted(sub["bucket16_xor_key0"].unique())
+
+        for b in buckets:
+            group_b = sub[sub["bucket16_xor_key0"] == b]["cycles_f"].to_numpy()
+            group_rest = sub[sub["bucket16_xor_key0"] != b]["cycles_f"].to_numpy()
+            r = welch_t_test_full(group_b, group_rest)
+            tmp.append((b, r))
+            pvals.append(r["p_two"])
+
+        p_adj = holm_bonferroni(pvals)
+
+        for i, (b, r) in enumerate(tmp):
+            scan_xor_rows.append({
+                "mode": mode,
+                "bucket16_xor_key0": b,
+                "t": r["t"],
+                "dof": r["dof"],
+                "p_raw": r["p_two"],
+                "p_holm": float(p_adj[i]) if np.isfinite(p_adj[i]) else np.nan,
+                "mean_diff": r["mean_diff"],
+                "hedges_g": r["hedges_g"],
+                "n_bucket": r["n1"],
+                "n_rest": r["n2"],
+            })
+
+    pd.DataFrame(scan_xor_rows).to_csv("tinyAES_bucket16_xor_key0_scan_holm.csv", index=False)
+    print("Saved: tinyAES_bucket16_xor_key0_scan_holm.csv")
+
+    # ------------------------------------------------------------------
+    # Part 4: Leakage/noise summary (includes OpenSSL) -- robust version
+    # ------------------------------------------------------------------
+    leak_df = leakage_noise_summary(df, [lib for lib in LIB_ORDER if lib in libs_present])
+    print("\n=== LEAKAGE REDUCTION SUMMARY (Mode0 total vs Mode2 noise) ===")
+    print(leak_df.to_string(index=False))
+    leak_df.to_csv("leakage_comparison_part4.csv", index=False)
+    print("Saved: leakage_comparison_part4.csv")
+
+    # ------------------------------------------------------------------
+    # Plotting per mode  (UNCHANGED)
     # ------------------------------------------------------------------
     for mode in sorted(df["mode"].unique()):
-        sub = df[df["mode"] == mode]
+        sub = df[df["mode"] == mode].copy()
         print(f"making plots for mode {mode}...")
 
         # 1) boxplot comparison (filtered)
-        plt.figure(figsize=(6, 5))
+        plt.figure(figsize=(7, 5))
         sns.boxplot(
             data=sub,
             x="lib",
             y="cycles_f",
             showfliers=False,
-            palette="Set2",
+            order=[l for l in LIB_ORDER if l in sub["lib"].unique()],
         )
         plt.title(f"boxplot comparison (mode {mode})")
         plt.ylabel("cpu cycles (filtered)")
@@ -440,7 +628,7 @@ def main():
 
         # 2) mean cycles vs first plaintext byte (RAW)
         plt.figure(figsize=(10, 5))
-        for lib in sub["lib"].unique():
+        for lib in [l for l in LIB_ORDER if l in sub["lib"].unique()]:
             sub_lib = sub[sub["lib"] == lib]
             mean_by_byte = sub_lib.groupby("first_byte")["cycles"].mean()
             plt.plot(mean_by_byte.index, mean_by_byte.values, marker=".", label=lib)
@@ -455,7 +643,7 @@ def main():
 
         # 3) MIN cycles vs first plaintext byte (RAW)
         plt.figure(figsize=(10, 5))
-        for lib in sub["lib"].unique():
+        for lib in [l for l in LIB_ORDER if l in sub["lib"].unique()]:
             sub_lib = sub[sub["lib"] == lib]
             min_by_byte = sub_lib.groupby("first_byte")["cycles"].min()
             plt.plot(min_by_byte.index, min_by_byte.values, marker=".", label=lib)
@@ -470,7 +658,7 @@ def main():
 
         # 4) mean cycles vs hamming weight of first byte (RAW)
         plt.figure(figsize=(8, 5))
-        for lib in sub["lib"].unique():
+        for lib in [l for l in LIB_ORDER if l in sub["lib"].unique()]:
             mean_by_hw = sub[sub["lib"] == lib].groupby("hw_first")["cycles"].mean()
             plt.plot(mean_by_hw.index, mean_by_hw.values, marker="o", label=lib)
         plt.title(f"mean cycles vs hamming weight (first byte) – mode {mode}")
@@ -484,7 +672,7 @@ def main():
 
         # 5) mean cycles vs total hamming weight of plaintext (RAW)
         plt.figure(figsize=(8, 5))
-        for lib in sub["lib"].unique():
+        for lib in [l for l in LIB_ORDER if l in sub["lib"].unique()]:
             mean_by_hw_plain = sub[sub["lib"] == lib].groupby("hw_plain")["cycles"].mean()
             plt.plot(mean_by_hw_plain.index, mean_by_hw_plain.values, marker=".", label=lib)
         plt.title(f"mean cycles vs hamming weight (plaintext) – mode {mode}")
@@ -496,9 +684,9 @@ def main():
         plt.savefig(f"mean_vs_hw_plain_mode{mode}.png", dpi=200)
         plt.close()
 
-        # 6) histogram for visual comparison (filtered)
+        # 6) histogram (filtered)
         plt.figure(figsize=(10, 5))
-        for lib in sub["lib"].unique():
+        for lib in [l for l in LIB_ORDER if l in sub["lib"].unique()]:
             sns.histplot(
                 sub[sub["lib"] == lib]["cycles_f"],
                 bins=40,
@@ -506,7 +694,7 @@ def main():
                 label=lib,
                 edgecolor="black",
             )
-        plt.title(f"histogram of aes timings (mode {mode})")
+        plt.title(f"histogram of AES timings (mode {mode})")
         plt.xlabel("cpu cycles (filtered)")
         plt.ylabel("frequency")
         plt.legend()
@@ -515,9 +703,9 @@ def main():
         plt.savefig(f"hist_mode{mode}.png", dpi=200)
         plt.close()
 
-        # 7) Bucket-by-16: mean & min cycles vs first_byte//16
+        # 7) bucket-by-16: mean & min cycles vs first_byte//16
         plt.figure(figsize=(9, 5))
-        for lib in sub["lib"].unique():
+        for lib in [l for l in LIB_ORDER if l in sub["lib"].unique()]:
             sub_lib = sub[sub["lib"] == lib].copy()
             sub_lib["bucket16"] = sub_lib["first_byte"] // 16
             mean_by_bucket = sub_lib.groupby("bucket16")["cycles"].mean()
@@ -535,7 +723,7 @@ def main():
         plt.savefig(f"bucket16_vs_firstbyte_mode{mode}.png", dpi=200)
         plt.close()
 
-        # 8) TinyAES bucket16 mean ± standard error (RAW)
+        # 8) TinyAES bucket16 mean ± SE (RAW)
         if "TinyAES" in sub["lib"].unique():
             tiny = sub[sub["lib"] == "TinyAES"].copy()
             tiny["bucket16"] = tiny["first_byte"] // 16
@@ -559,7 +747,7 @@ def main():
             plt.savefig(f"tinyAES_bucket16_mean_se_mode{mode}.png", dpi=200)
             plt.close()
 
-        # 9) Heatmap: bucket16 vs timing band (TinyAES only)
+        # 9) heatmap bucket16 vs timing band (TinyAES only)
         if "TinyAES" in sub["lib"].unique():
             sub_tiny = sub[sub["lib"] == "TinyAES"].copy()
             sub_tiny["bucket16"] = sub_tiny["first_byte"] // 16
@@ -570,12 +758,7 @@ def main():
                 sub_tiny["band"] = np.nan
 
             if sub_tiny["band"].notna().any():
-                heat = (
-                    sub_tiny.groupby(["bucket16", "band"])
-                            .size()
-                            .unstack(fill_value=0)
-                )
-
+                heat = sub_tiny.groupby(["bucket16", "band"]).size().unstack(fill_value=0)
                 plt.figure(figsize=(7, 5))
                 sns.heatmap(heat, annot=False, cmap="viridis")
                 plt.title(f"TinyAES: timing band vs first_byte//16 – mode {mode}")
@@ -585,7 +768,7 @@ def main():
                 plt.savefig(f"tinyAES_heatmap_bucket_band_mode{mode}.png", dpi=200)
                 plt.close()
 
-        # 10) |Welch t| per bucket16 vs all other buckets (TinyAES)
+        # 10) |Welch t| per bucket16 vs rest (TinyAES)
         if "TinyAES" in sub["lib"].unique():
             sub_tiny = sub[sub["lib"] == "TinyAES"].copy()
             sub_tiny["bucket16"] = sub_tiny["first_byte"] // 16
@@ -608,57 +791,8 @@ def main():
             plt.savefig(f"tinyAES_tstat_bucket_mode{mode}.png", dpi=200)
             plt.close()
 
-    print("\nall plots generated for each mode (TinyAES vs BearSSL)\n")
+    print("\nAll plots generated for each mode (TinyAES vs BearSSL vs OpenSSL)\n")
     print("All outputs generated.")
-# Calculate and report noise statistics
-    print("\n=== NOISE ANALYSIS ===")
-    for lib in ["TinyAES", "BearSSL"]:
-        noise_data = df[(df["lib"]==lib) & (df["mode"]==2)]["cycles"]
-        signal_data = df[(df["lib"]==lib) & (df["mode"]==0)]["cycles"]
-        
-        noise_std = noise_data.std()
-        signal_std = signal_data.std()
-        
-        # Assuming noise and signal are independent
-        leakage_std = np.sqrt(max(0, signal_std**2 - noise_std**2))
-        
-        print(f"{lib}:")
-        print(f"  Noise (mode 2): {noise_std:.1f} cycles")
-        print(f"  Total (mode 0): {signal_std:.1f} cycles")
-        print(f"  Leakage: {leakage_std:.1f} cycles")
-        print(f"  SNR: {leakage_std/noise_std:.2f}")
-        
-    # Print out more detailed stats for debugging
-    print("\n=== DEBUGGING NOISE ANALYSIS ===")
-    for lib in ["TinyAES", "BearSSL"]:
-        print(f"\n{lib}:")
-        
-        for mode in [0, 2]:
-            data = df[(df["lib"]==lib) & (df["mode"]==mode)]["cycles"]
-            print(f"  Mode {mode}:")
-            print(f"    Samples: {len(data)}")
-            print(f"    Mean: {data.mean():.1f} cycles")
-            print(f"    Std: {data.std():.1f} cycles")
-            print(f"    Min: {data.min():.1f} cycles")
-            print(f"    Max: {data.max():.1f} cycles")
-            print(f"    IQR: {data.quantile(0.75) - data.quantile(0.25):.1f} cycles")
-            
-        # Calculate properly
-        mode2_std = df[(df["lib"]==lib) & (df["mode"]==2)]["cycles"].std()
-        mode0_std = df[(df["lib"]==lib) & (df["mode"]==0)]["cycles"].std()
-        
-        # Check if numbers make sense
-        if mode2_std > mode0_std:
-            print(f"  WARNING: Mode 2 (noise) has HIGHER variance than Mode 0!")
-            print(f"  This suggests measurement issues or extreme outliers.")
-        
-        # Alternative: Use IQR instead of std (more robust to outliers)
-        mode2_iqr = df[(df["lib"]==lib) & (df["mode"]==2)]["cycles"].quantile(0.75) - df[(df["lib"]==lib) & (df["mode"]==2)]["cycles"].quantile(0.25)
-        mode0_iqr = df[(df["lib"]==lib) & (df["mode"]==0)]["cycles"].quantile(0.75) - df[(df["lib"]==lib) & (df["mode"]==0)]["cycles"].quantile(0.25)
-        
-        print(f"  Mode 2 IQR: {mode2_iqr:.1f} cycles")
-        print(f"  Mode 0 IQR: {mode0_iqr:.1f} cycles")
+
 if __name__ == "__main__":
     main()
-
-    
